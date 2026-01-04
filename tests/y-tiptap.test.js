@@ -14,7 +14,10 @@ import {
   ySyncPlugin,
   ySyncPluginKey,
   yUndoPlugin,
-  yXmlFragmentToProsemirrorJSON
+  yXmlFragmentToProsemirrorJSON,
+  createNodeFromYElement,
+  createEmptyMeta,
+  updateYFragment
 } from '../src/y-tiptap.js'
 import { EditorState, Plugin, TextSelection } from 'prosemirror-state'
 import { EditorView } from 'prosemirror-view'
@@ -888,3 +891,108 @@ export const testRepeatGenerateProsemirrorChanges300 = tc => {
   checkResult(applyRandomTests(tc, pmChanges, 300, createNewProsemirrorView))
 }
 */
+
+/**
+ * Test that inline node marks are preserved during sync
+ * This test verifies the fix for inline node marks (e.g., mention nodes)
+ * @param {t.TestCase} _tc
+ */
+export function testInlineNodeMarks (_tc) {
+  // Create a schema with an inline node and a mark
+  const testSchema = new Schema({
+    nodes: {
+      doc: { content: 'block+' },
+      paragraph: { content: 'inline*', group: 'block' },
+      text: { group: 'inline' },
+      mention: {
+        inline: true,
+        atom: true,
+        group: 'inline',
+        attrs: {
+          id: { default: null }
+        },
+        toDOM: () => ['span', 0]
+      }
+    },
+    marks: {
+      highlight: {
+        attrs: {
+          color: { default: 'yellow' }
+        },
+        toDOM: () => ['mark', 0]
+      }
+    }
+  })
+
+  // Create a mention node with a highlight mark
+  const mention = testSchema.node('mention', { id: '123' }, [], [
+    testSchema.mark('highlight', { color: 'yellow' })
+  ])
+
+  // Verify the mention has the mark
+  t.assert(mention.marks.length === 1, 'Mention should have one mark')
+  t.assert(mention.marks[0].type.name === 'highlight', 'Mention should have highlight mark')
+
+  // Test 1: Create Yjs element and store marks using updateYFragment
+  const meta = createEmptyMeta()
+  const ydoc = new Y.Doc()
+  const yFragment = ydoc.getXmlFragment('test')
+  const yElement = new Y.XmlElement('mention')
+  yFragment.insert(0, [yElement])
+
+  // Use updateYFragment to sync the mention node (this should store marks as attributes)
+  updateYFragment(ydoc, yElement, mention, meta)
+
+  const attrs = yElement.getAttributes()
+  // Check that the mark is stored as an attribute
+  const hasHighlightMark = 'highlight' in attrs
+  t.assert(hasHighlightMark, 'Yjs element should have highlight mark attribute')
+  t.assert('id' in attrs && attrs.id === '123', 'Yjs element should have id attribute')
+
+  // Test 2: createNodeFromYElement should restore marks
+  const restoredMention = createNodeFromYElement(yElement, testSchema, meta)
+
+  t.assert(restoredMention !== null, 'Should restore mention node')
+  t.assert(restoredMention.type.name === 'mention', 'Restored node should be mention')
+  t.assert(restoredMention.attrs.id === '123', 'Restored node should have id')
+  t.assert(restoredMention.marks.length === 1, 'Restored mention should have one mark')
+  t.assert(restoredMention.marks[0].type.name === 'highlight', 'Restored mention should have highlight mark')
+  t.assert(restoredMention.marks[0].attrs.color === 'yellow', 'Restored mark should have correct color')
+
+  // Test 3: updateYFragment should sync marks when updating
+  // Create a new mention with different mark
+  const mention2 = testSchema.node('mention', { id: '456' }, [], [
+    testSchema.mark('highlight', { color: 'red' })
+  ])
+
+  updateYFragment(ydoc, yElement, mention2, meta)
+
+  const attrs2 = yElement.getAttributes()
+  t.assert(attrs2.id === '456', 'Yjs element should have updated id')
+
+  // Check that mark is updated
+  const hasHighlightMark2 = 'highlight' in attrs2
+  t.assert(hasHighlightMark2, 'Yjs element should have highlight mark attribute after update')
+
+  // Restore and verify
+  const restoredMention2 = createNodeFromYElement(yElement, testSchema, meta)
+  t.assert(restoredMention2.marks.length === 1, 'Updated mention should have one mark')
+  t.assert(restoredMention2.marks[0].attrs.color === 'red', 'Updated mark should have correct color')
+
+  // Test 4: Test with multiple marks
+  const mention3 = testSchema.node('mention', { id: '789' }, [], [
+    testSchema.mark('highlight', { color: 'blue' })
+  ])
+
+  updateYFragment(ydoc, yElement, mention3, meta)
+  const restoredMention3 = createNodeFromYElement(yElement, testSchema, meta)
+  t.assert(restoredMention3.marks.length === 1, 'Mention with blue highlight should have one mark')
+  t.assert(restoredMention3.marks[0].attrs.color === 'blue', 'Mark should have blue color')
+
+  // Test 5: Test with no marks
+  const mention4 = testSchema.node('mention', { id: '999' }, [], [])
+  updateYFragment(ydoc, yElement, mention4, meta)
+  const restoredMention4 = createNodeFromYElement(yElement, testSchema, meta)
+  t.assert(restoredMention4.marks.length === 0, 'Mention without marks should have no marks')
+  t.assert(restoredMention4.attrs.id === '999', 'Mention should have correct id')
+}
